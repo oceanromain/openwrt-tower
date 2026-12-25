@@ -267,3 +267,94 @@ func TestArgoSBXMLKEMEnablesX25519MLKEM768(t *testing.T) {
 		t.Errorf("a plain REALITY node must not get support-x25519mlkem768:\n%s", out)
 	}
 }
+
+func TestClashOpenClashTrojanUsesSNI(t *testing.T) {
+	node := model.ProxyNode{
+		Kind:                          model.KindTrojan,
+		Name:                          "hk-trojan",
+		Server:                        "node.apt-agent.example",
+		Port:                          443,
+		Password:                      "secret",
+		TLS:                           true,
+		SNI:                           "m.ctrip.com",
+		SkipCertificateVerification:   true,
+	}
+	for _, target := range []model.ClientTarget{
+		model.ClientOpenClash,
+		model.ClientNikki,
+		model.ClientClashVerge,
+		model.ClientStash,
+		model.ClientClashApple,
+	} {
+		out, err := Generate(Options{Target: target, Nodes: []model.ProxyNode{node}})
+		if err != nil {
+			t.Fatalf("Generate %s: %v", target, err)
+		}
+		if !strings.Contains(out, `sni: "m.ctrip.com"`) {
+			t.Errorf("%s Trojan must emit sni:, got:\n%s", target, out)
+		}
+		if strings.Contains(out, `servername: "m.ctrip.com"`) {
+			t.Errorf("%s Trojan must not emit servername: for cover SNI:\n%s", target, out)
+		}
+		// Redundant tls: true is not part of stock Trojan docs and previously
+		// rode along with the wrong servername key for OpenClash exports.
+		proxyBlock := out[strings.Index(out, "proxies:"):]
+		if i := strings.Index(proxyBlock, "proxy-groups:"); i >= 0 {
+			proxyBlock = proxyBlock[:i]
+		}
+		if strings.Contains(proxyBlock, "tls: true") {
+			t.Errorf("%s Trojan proxy block must not emit tls: true:\n%s", target, proxyBlock)
+		}
+	}
+}
+
+func TestClashFakeIPFilterIncludesProxyServers(t *testing.T) {
+	node := model.ProxyNode{
+		Kind:     model.KindTrojan,
+		Name:     "hk",
+		Server:   "79d52gz8-a3k5.apt-agent.net",
+		Port:     11101,
+		Password: "secret",
+		SNI:      "m.ctrip.com",
+	}
+	out, err := Generate(Options{Target: model.ClientOpenClash, Nodes: []model.ProxyNode{node}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, want := range []string{
+		"79d52gz8-a3k5.apt-agent.net",
+		"+.apt-agent.net",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("fake-ip-filter missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestProxyServerFakeIPFilterSkipsIPLiterals(t *testing.T) {
+	got := proxyServerFakeIPFilter([]model.ProxyNode{
+		{Server: "1.2.3.4"},
+		{Server: "example.com"},
+		{Server: "a.b.example.com"},
+	})
+	joined := strings.Join(got, ",")
+	if strings.Contains(joined, "1.2.3.4") {
+		t.Fatalf("IP literal should not enter fake-ip-filter: %v", got)
+	}
+	want := map[string]bool{
+		"example.com":     false, // two labels → exact only
+		"a.b.example.com": false,
+		"+.b.example.com": false,
+	}
+	for _, d := range got {
+		if _, ok := want[d]; ok {
+			want[d] = true
+		}
+	}
+	for domain, ok := range want {
+		if !ok {
+			t.Fatalf("missing %q in %v", domain, got)
+		}
+	}
+}
+

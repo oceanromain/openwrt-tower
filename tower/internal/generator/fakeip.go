@@ -1,5 +1,12 @@
 package generator
 
+import (
+	"net"
+	"strings"
+
+	"github.com/kenzok8/tower/internal/model"
+)
+
 // fakeIPFilter lists the domains mihomo must resolve with real DNS instead of
 // fake-ip: time sync, STUN, console networking, LAN discovery and captive-portal
 // checks all break when they receive a 198.18.x.x address.
@@ -211,9 +218,12 @@ var fakeIPFilterDomains = []string{
 }
 
 // fakeIPFilter returns the ordered, de-duplicated fake-ip bypass list: the
-// long-standing LAN entries plus the curated kenzok8/ruleset lists.
-func fakeIPFilter() []string {
+// long-standing LAN entries, the curated kenzok8/ruleset lists, plus every
+// proxy dial hostname (and its parent `+.domain`) so hosts-expanded servers
+// are never answered with 198.18.x.x.
+func fakeIPFilter(nodes []model.ProxyNode) []string {
 	base := append([]string{"*.lan", "+.local"}, fakeIPFilterDomains...)
+	base = append(base, proxyServerFakeIPFilter(nodes)...)
 	out := make([]string, 0, len(base))
 	seen := make(map[string]struct{}, len(base))
 	for _, domain := range base {
@@ -225,6 +235,40 @@ func fakeIPFilter() []string {
 		}
 		seen[domain] = struct{}{}
 		out = append(out, domain)
+	}
+	return out
+}
+
+// proxyServerFakeIPFilter collects dial targets that must bypass fake-ip.
+// Tower often bakes subscription `hosts:` into node.Server at parse time and
+// does not re-emit a hosts section; without these entries, mihomo assigns a
+// fake address to the proxy hostname and outbound dials fail.
+func proxyServerFakeIPFilter(nodes []model.ProxyNode) []string {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(nodes)*2)
+	seen := make(map[string]struct{}, len(nodes)*2)
+	add := func(domain string) {
+		if domain == "" {
+			return
+		}
+		if _, ok := seen[domain]; ok {
+			return
+		}
+		seen[domain] = struct{}{}
+		out = append(out, domain)
+	}
+	for _, node := range nodes {
+		host := strings.ToLower(strings.TrimSpace(node.Server))
+		if host == "" || net.ParseIP(host) != nil {
+			continue
+		}
+		add(host)
+		labels := strings.Split(host, ".")
+		if len(labels) >= 3 {
+			add("+." + strings.Join(labels[1:], "."))
+		}
 	}
 	return out
 }

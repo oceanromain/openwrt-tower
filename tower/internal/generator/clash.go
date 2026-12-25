@@ -44,7 +44,7 @@ func generateClash(opts Options) string {
 	b.WriteString("  enhanced-mode: fake-ip\n")
 	b.WriteString("  fake-ip-range: 198.18.0.1/16\n")
 	b.WriteString("  fake-ip-filter:\n")
-	for _, domain := range fakeIPFilter() {
+	for _, domain := range fakeIPFilter(opts.Nodes) {
 		b.WriteString("    - " + yaml(domain) + "\n")
 	}
 	b.WriteString("  default-nameserver:\n")
@@ -597,14 +597,23 @@ func appendClashCertificateFingerprint(node model.ProxyNode, values *[]string) {
 
 // appendClashTransport writes the transport + TLS block shared by
 // vmess/vless/trojan.
+//
+// mihomo field names differ by protocol: VMess/VLESS use `servername`, while
+// Trojan (including Stash and OpenClash/Nikki) uses `sni`. Writing Trojan's
+// cover domain as `servername` makes the kernel fall back to the dial host and
+// breaks subscriptions that rely on a cover SNI.
 func appendClashTransport(node model.ProxyNode, target model.ClientTarget, values *[]string) {
+	// Trojan is always TLS; emitting `tls: true` is redundant and not what
+	// stock Clash/mihomo Trojan docs show. Keep the key for VMess/VLESS/etc.
+	if node.Kind != model.KindTrojan {
+		*values = append(*values, "    tls: "+strconv.FormatBool(node.TLS))
+	}
 	*values = append(*values,
-		"    tls: "+strconv.FormatBool(node.TLS),
 		"    skip-cert-verify: "+strconv.FormatBool(node.SkipCertificateVerification),
 	)
 	if node.SNI != "" {
 		key := "servername"
-		if target == model.ClientStash && node.Kind == model.KindTrojan {
+		if node.Kind == model.KindTrojan {
 			key = "sni"
 		}
 		*values = append(*values, "    "+key+": "+yaml(node.SNI))
