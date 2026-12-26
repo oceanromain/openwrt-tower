@@ -8,7 +8,7 @@ LUCI_DEPENDS:=+tower
 
 PKG_NAME:=luci-app-tower
 PKG_VERSION:=2026.11.05
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

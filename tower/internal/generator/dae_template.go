@@ -37,10 +37,16 @@ func ValidateDAETemplate(target model.ClientTarget, template []byte) error {
 	for _, block := range blocks {
 		counts[block.name]++
 	}
-	for _, name := range []string{"global", "dns", "group", "routing", "subscription"} {
+	// kenzok8/ruleset 自 2026-11-09（ef930c8942）起把 dae/honk 模板里的示例
+	// subscription 改成注释，要求用户自行添加；因此顶层 subscription 允许 0 或 1。
+	// PrepareDAETemplate 在缺块时会按需注入，有块且无机场订阅时再删掉。
+	for _, name := range []string{"global", "dns", "group", "routing"} {
 		if counts[name] != 1 {
 			return fmt.Errorf("配置模板缺少唯一的顶层 %s 块", name)
 		}
+	}
+	if counts["subscription"] > 1 {
+		return fmt.Errorf("配置模板包含多个顶层 subscription 块")
 	}
 	if target == model.ClientHonk && counts["assets"] != 1 {
 		return fmt.Errorf("Honk 模板必须包含唯一的顶层 assets 块")
@@ -67,12 +73,15 @@ func PrepareDAETemplate(opts Options, templateID string, template []byte) (strin
 	}
 	blocks, _ := daeTemplateBlocks(string(template))
 	var nodeBlock, subscriptionBlock daeTemplateBlock
+	var hasNode, hasSubscription bool
 	for _, block := range blocks {
 		if block.name == "node" {
 			nodeBlock = block
+			hasNode = true
 		}
 		if block.name == "subscription" {
 			subscriptionBlock = block
+			hasSubscription = true
 		}
 	}
 	filtered := FilterNodes(opts.Nodes, opts.Protocols)
@@ -128,23 +137,26 @@ func PrepareDAETemplate(opts Options, templateID string, template []byte) (strin
 
 	content := string(template)
 	if len(links) > 0 {
-		if nodeBlock.open > 0 {
+		if hasNode {
 			content = content[:nodeBlock.open+1] + "\n" + renderDAETemplateNodes(links) + content[nodeBlock.close:]
-		} else {
+		} else if hasSubscription {
 			nodeBlockText := "node {\n" + renderDAETemplateNodes(links) + "}\n\n"
 			content = content[:subscriptionBlock.start] + nodeBlockText + content[subscriptionBlock.start:]
+		} else {
+			content = content + "\nnode {\n" + renderDAETemplateNodes(links) + "}\n"
 		}
-	} else if nodeBlock.open > 0 {
+	} else if hasNode {
 		content = content[:nodeBlock.start] + content[nodeBlock.end:]
 	}
-	var found bool
-	subscriptionBlock, found = findDAETemplateBlock(content, "subscription")
-	if !found {
-		return unsupported("template_structure", "subscription", "渲染节点后无法定位顶层 subscription 块")
-	}
+	subscriptionBlock, found := findDAETemplateBlock(content, "subscription")
 	if len(opts.DAESubscriptions) > 0 {
-		content = content[:subscriptionBlock.open+1] + "\n" + renderDAETemplateSubscriptions(target, opts.DAESubscriptions) + content[subscriptionBlock.close:]
-	} else {
+		rendered := renderDAETemplateSubscriptions(target, opts.DAESubscriptions)
+		if found {
+			content = content[:subscriptionBlock.open+1] + "\n" + rendered + content[subscriptionBlock.close:]
+		} else {
+			content = content + "\nsubscription {\n" + rendered + "}\n"
+		}
+	} else if found {
 		content = content[:subscriptionBlock.start] + content[subscriptionBlock.end:]
 	}
 	items = append([]PreflightItem{{Kind: "config", Name: "config.dae", Location: "template"}}, items...)
